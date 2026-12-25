@@ -723,3 +723,126 @@ def evaluate_pipeline(pipeline, X_test, y_test):
     from sklearn.metrics import mean_absolute_error
 
     return mean_absolute_error(y_test, pipeline.predict(X_test))
+
+
+# Partie 2 — PubMed
+
+PUBMED_LABELS = list("ABCDEFGHIJLMNZ")
+
+
+def load_pubmed(path):
+    """Charge les résumés PubMed et les 14 labels.
+
+    Renvoie les textes de la colonne abstractText et la matrice y.
+    """
+    data = pd.read_csv(path)
+    textes = data["abstractText"].astype(str).values
+    y = data[PUBMED_LABELS].values
+    return textes, y
+
+
+def tokenize_abstracts(textes):
+    """Découpe chaque résumé avec simple_preprocess."""
+    from gensim.utils import simple_preprocess
+
+    return [simple_preprocess(texte) for texte in textes]
+
+
+def train_word2vec_pubmed(
+    tokens,
+    vector_size=100,
+    window=5,
+    min_count=2,
+    epochs=10,
+    seed=42,
+):
+    """Apprend un Word2Vec CBOW sur les résumés tokenisés."""
+    import gensim
+
+    return gensim.models.Word2Vec(
+        tokens,
+        vector_size=vector_size,
+        window=window,
+        min_count=min_count,
+        sg=0,
+        epochs=epochs,
+        workers=4,
+        seed=seed,
+    )
+
+
+def build_sequences(tokens, word2idx, max_len, pad_value):
+    """Transforme les tokens en séquences d'indices, puis les ramène à max_len."""
+    from keras.preprocessing.sequence import pad_sequences
+
+    sequences = [
+        [word2idx[word] for word in liste if word in word2idx]
+        for liste in tokens
+    ]
+    return pad_sequences(sequences, maxlen=max_len, value=pad_value)
+
+
+def build_embedding_matrix(w2v):
+    """Construit la matrice d'embedding. La dernière ligne, celle du padding, reste à zéro."""
+    import numpy as np
+
+    vectors = w2v.wv.vectors
+    matrix = np.zeros((len(vectors) + 1, vectors.shape[1]))
+    matrix[:-1, :] = vectors
+    return matrix
+
+
+def build_lstm_multilabel(embedding_matrix, n_labels):
+    """LSTM multi-label : embedding figé, LSTM 100, une sigmoïde par label."""
+    from keras.layers import LSTM, Dense, Embedding
+    from keras.models import Sequential
+
+    model = Sequential()
+    model.add(
+        Embedding(
+            embedding_matrix.shape[0],
+            embedding_matrix.shape[1],
+            weights=[embedding_matrix],
+            trainable=False,
+        )
+    )
+    model.add(LSTM(100, dropout=0.2))
+    model.add(Dense(n_labels, activation="sigmoid"))
+    model.compile(loss="binary_crossentropy", optimizer="adam")
+    return model
+
+
+def f1_par_label(y_true, y_pred, labels, noms):
+    """F1 de chaque label. Renvoie un tableau label / nom / F1."""
+    from sklearn.metrics import f1_score
+
+    scores = f1_score(y_true, y_pred, average=None)
+    return pd.DataFrame(
+        {
+            "label": list(labels),
+            "nom": [noms[label] for label in labels],
+            "F1": scores,
+        }
+    )
+
+
+def choose_thresholds(y_val, probas_val, grid=None):
+    """Choisit, pour chaque label, le seuil qui maximise son F1 sur la validation."""
+    import numpy as np
+    from sklearn.metrics import f1_score
+
+    if grid is None:
+        grid = np.arange(0.05, 0.95, 0.05)
+
+    seuils = []
+    for j in range(y_val.shape[1]):
+        meilleur_seuil = grid[0]
+        meilleur_f1 = -1.0
+        for seuil in grid:
+            pred = (probas_val[:, j] >= seuil).astype(int)
+            score = f1_score(y_val[:, j], pred, zero_division=0)
+            if score > meilleur_f1:
+                meilleur_f1 = score
+                meilleur_seuil = seuil
+        seuils.append(meilleur_seuil)
+    return np.array(seuils)
