@@ -5,3 +5,4 @@ __pycache__/
 
 # Trop gros pour GitHub (114 Mo, limite 100 Mo)
 data/PubMed-multi-label-dataset.csv
+data/*.csv
